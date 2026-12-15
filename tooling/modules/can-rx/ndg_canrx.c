@@ -180,7 +180,7 @@ static int candb_fam(void){
   return -1; }
 static const char *car_model(const char *code){
   static const char *map[][2]={{"AX","Inster"},{"NE","Ioniq 5"},{"CE","Ioniq 6"},{"CV","EV6"},{"JW","GV60"},{"MV","EV9"},
-    {"ME","Ioniq 9"},{"SX2","Kona EV"},{"OS","Kona EV"},{"SG2","Niro EV"},{"DE","Niro EV"},{"AE","Ioniq"}};
+    {"ME","Ioniq 9"},{"SX2","Kona EV"},{"OS","Kona EV"},{"SG2","Niro EV"},{"DE","Niro EV"},{"AE","Ioniq"},{"CD","Ceed"}};
   for (size_t i=0;i<sizeof map/sizeof map[0];i++) if (!strcmp(code,map[i][0])) return map[i][1];
   return NULL; }
 static const char *famlong(int f){ return f==0?"2D":f==1?"3DLow":f==2?"3DHigh":"?"; }

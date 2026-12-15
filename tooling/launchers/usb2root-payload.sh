@@ -5,6 +5,11 @@
 # ndg-build.conf) and starts NDG detached, exactly as SINON would. NDG itself writes nothing persistent; usb2root's own
 # bootstrap (copying poc.sh to /rw_data/om) is usb2root's design, not NDG's.
 ndg_start(){
+  # >>> mod:installer
+  # If NDG is already installed on the head unit, the boot service (ndg.service) owns the session. Do NOT launch a
+  # second copy from the stick - it would collide. The installed NDG's stick-watcher picks the stick up for Update/Test.
+  [ -f /rw_data/ndg/payload.sh ] && [ -f /etc/systemd/system/ndg.service ] && return 0
+  # <<< mod:installer
   for d in /media/usb/*/* /media/usb/* /run/media/*/* /mnt/*; do
     [ -f "$d/payload.sh" ] && [ -f "$d/ndg-build.conf" ] || continue
     cd "$d" && NDG_LAUNCHER=usb2root setsid sh ./payload.sh </dev/null >/dev/null 2>&1 &

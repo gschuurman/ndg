@@ -9,6 +9,10 @@
 #     starts NDG from the car's mount of the SAME stick (same NDG_VER) once it appears (up to 6 min), and we return.
 # NDG itself is payload.sh (the SINON entry point). Everything it does is RAM-only, as with SINON.
 D="${USB_DIR:-$(cd "$(dirname "$0")" && pwd)}"
+# >>> mod:installer
+# NDG already installed on the head unit (ndg.service owns the boot session): do not launch a second copy from the stick.
+[ -f /rw_data/ndg/payload.sh ] && [ -f /etc/systemd/system/ndg.service ] && { echo "NDG: installed on the head unit - not launching from the stick (use the Installer card to Update/Test)"; exit 0; }
+# <<< mod:installer
 [ -f "$D/payload.sh" ] && [ -f "$D/ndg-build.conf" ] || { echo "NDG: payload.sh / ndg-build.conf not found next to run_stuff.sh ($D)"; exit 1; }
 SS=setsid; command -v setsid >/dev/null 2>&1 || SS=""
 case "$D" in

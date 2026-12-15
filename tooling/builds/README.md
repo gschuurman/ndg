@@ -47,13 +47,14 @@ the output, or if any value from `tooling/private/ndg-private.conf` does.
 | `can-tx` | approved CAN transmit (allowlist, interlocks, logging) + CAN TX test page | ✓ | – | – | hub, precond, aa-cluster-tbt | – | – | Tools › CAN TX test |
 | `can-explorer` | CAN Explorer page, recording pause/resume, HU CAN-TX eavesdrop log | ✓ | – | ✓ | hub, can-rx | listen-only eavesdrop of the head unit's own CAN-TX requests to the stick | – | Data › CAN Explorer, card NdgTools_CanRec in debug |
 | `power-widget` | live kW graph in the Compass split-screen slot (dev) | ✓ | – | – | core | binds the split-screen panel at plug | – | – |
-| `screen` | screen video + snapshots to the stick | ✓ | – | – | hub | – | `SCREEN_INTERVAL`=3<br>`SCREEN_SKIP_AA`=0 | card NdgTools_Screen in debug |
-| `recon` | heavy recon (tap), telemetry check (60 s after plug) + Telemetry page | ✓ | – | – | hub | telemetry check 60 s after plug; heavy recon only with RECON_AUTO=1 | `RECON_AUTO`=0 | Data › Telemetry, card NdgTools_Debug in debug |
+| `screen` | screen video + snapshots to the stick | ✓ | – | ✓ | hub | – | `SCREEN_INTERVAL`=3<br>`SCREEN_SKIP_AA`=0 | card NdgTools_Screen in debug |
+| `recon` | heavy recon (tap), telemetry check (60 s after plug) + Telemetry page | ✓ | – | ✓ | hub | telemetry check 60 s after plug; heavy recon only with RECON_AUTO=1 | `RECON_AUTO`=0 | Data › Telemetry, card NdgTools_Debug in debug |
 | `sinon-entry` | hide/show the SINON row in Software Information (persistent, allowed) | ✓ | – | – | hub | – | – | card NdgTweak_Sinon in tweaks-system |
 | `ssh` | home Wi-Fi + SSH (needs ndg-private.conf on the stick) + Wi-Fi/SSH page | ✓ | – | ✓ | hub | joins the home Wi-Fi from ndg-private.conf and starts SSH (skipped when wireless AA owns the Wi-Fi) | `SSH_AUTO`=0 · 0,1<br>`AA_AP_SSH`=ndg=0, cddev=1 | Tools › Wi-Fi / SSH, card NdgAA_ApSsh in aa |
-| `pcap` | Wi-Fi packet capture to the stick (with ssh) | ✓ | – | – | ssh | with the home Wi-Fi | – | – |
-| `user-scripts` | Payloads page: the user's own scripts from payloads/ on the stick, run on demand | ✓ | – | – | hub | – | – | Tools › Payloads |
-| `devdocs` | developer docs on the stick | ✓ | – | – | – | – | – | – |
+| `pcap` | Wi-Fi packet capture to the stick (with ssh) | ✓ | – | ✓ | ssh | with the home Wi-Fi | – | – |
+| `user-scripts` | Payloads page: the user's own scripts from payloads/ on the stick, run on demand | ✓ | – | ✓ | hub | – | – | Tools › Payloads |
+| `devdocs` | developer docs on the stick | ✓ | – | ✓ | – | – | – | – |
+| `installer` | install / update / uninstall NDG on the head unit (boots without the stick) + stick version check | ✓ | ✓ | ✓ | core, hub | stick-watcher at plug (keeps the Installer card's install/version state fresh); installs nothing by itself | – | card NdgInstaller in settings |
 | `carplay` | reserved settings for wireless CarPlay (not built yet) | – | – | – | – | – | `CP_WIRELESS_AUTO`=0<br>`CP_DPI`=0 | – |
 <!-- TABLE:END -->
 

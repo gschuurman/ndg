@@ -324,6 +324,10 @@ _dj=""; for _f in $NDG_DEBUG_MODULES; do _dj="${_dj:+$_dj,}\"$_f\""; done
 printf '{"build":"%s","name":"%s","ver":"%s","debug":%s,"features":[%s],"dbgmods":[%s],"car":"%s","inster":%s}\n' "$NDG_BUILD" "$NDG_NAME" "$NDG_VER" "$NDG_DEBUG" "$_fj" "$_dj" "$_ct" "$INSTER" > /tmp/.ndg_build.json.tmp && mv -f /tmp/.ndg_build.json.tmp /tmp/.ndg_build.json
 stamp "car identity + build json written"
 [ -f "$CODE/modules/core/switch-build.sh" ] && sh "$CODE/modules/core/switch-build.sh" status >>"$L" 2>&1   # builds on this stick -> /tmp/.ndg_builds.json
+# >>> mod:installer
+# keep /tmp/.ndg_install.json fresh (installed-on-head-unit state + whether a plugged stick is newer) for the Installer card
+[ -f "$CODE/modules/installer/_watch.sh" ] && ( sh "$CODE/modules/installer/_watch.sh" ) </dev/null >>"$L" 2>&1 &
+# <<< mod:installer
 echo "$OUT" > /tmp/.ndg_session_dir          # this plug's folder (module logs that are not per-run)
 echo "$TS" > /tmp/.ndg_session_ts; echo "$HERE/recordings" > /tmp/.ndg_rec_dir   # recordings/can|screen/<ts>/
 
