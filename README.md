@@ -91,7 +91,7 @@ The Maps EV model sends the battery size read from the car's own battery-managem
 | `pcap` | Wi-Fi packet capture to the stick (with ssh) | ✅ works on the car | 🔧 Debug | ✅ tested | 🟢 expected | 🟢 expected | tcpdump on the Wi-Fi link |
 | `user-scripts` | Payloads page: the user's own scripts from payloads/ on the stick, run on demand | ✅ works |  | ✅ tested | ✅ tested | ✅ tested | your own scripts: whatever they do |
 | `devdocs` | developer docs on the stick | – | 🔧 Debug | ✅ tested | ✅ tested | ✅ tested | documentation only |
-| `installer` | install / update / uninstall NDG on the head unit (boots without the stick) + stick version check | 🧪 VM-tested (gen5w-vm-bench, non-UNECE): install/update/test/uninstall + real-reboot auto-start all pass; /app bit-for-bit stock after uninstall; not yet run on the car |  | ✅ tested | ✅ tested | ✅ tested | writes only /rw_data/ndg + one systemd unit (ndg.service); /app is never touched; Uninstall reverts fully |
+| `installer` | install / update / uninstall NDG on the head unit (boots without the stick) + stick version check + copy logs to the stick | 🧪 VM-tested (gen5w-vm-bench, non-UNECE): install/update/test/uninstall + real-reboot auto-start all pass; /app bit-for-bit stock after uninstall; not yet run on the car |  | ✅ tested | ✅ tested | ✅ tested | writes only /rw_data/ndg + one systemd unit (ndg.service); /app is never touched; Uninstall reverts fully |
 <!-- SUPPORT_TABLE:END -->
 
 The table is generated from `tooling/modules/MODULES.conf` (`python3 tooling/builds/ndgbuild.py support-table`); the

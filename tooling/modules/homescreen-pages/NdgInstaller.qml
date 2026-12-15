@@ -21,7 +21,7 @@ NdgCard {
             cc.pg.readTo("/tmp/.ndg_install.json", function(t) { try { var j = JSON.parse(t); if (j) cc.s = j } catch (e) {} })
             cc.pg.readTo("/tmp/.ndg_install_status", function(t) { cc.act = t })
         } }
-    width: pg ? pg.cw : 1000; height: 206; title: "NDG on the head unit"; accent: cc.newer
+    width: pg ? pg.cw : 1000; height: 230; title: "NDG on the head unit"; accent: cc.newer
     note: cc.inst ? "boots without the stick" : ""
     help: "Install copies this NDG build onto the head unit (/rw_data/ndg) and adds a boot service, so wireless Android Auto and the rest start at every boot with no USB stick in. The VarUpgrade stick is then only needed to recover. Update replaces the installed copy with a newer build from a plugged-in stick. Test runs a stick build once without installing. Uninstall removes everything (the car is stock again; nothing on /app is ever changed)."
 
@@ -51,5 +51,6 @@ NdgCard {
         NdgActionPill { width: 210; visible: !cc.inst;                       text: "Install to head unit"; f: "installer.install";   pgRef: cc.pg }
         NdgActionPill { width: 210; visible: cc.inst && cc.stick && !cc.same; text: "Update to v" + (cc.s.stick_ver || "?"); f: "installer.update"; pgRef: cc.pg }
         NdgActionPill { width: 210; visible: cc.inst && cc.stick;            text: "Test stick (no install)"; f: "installer.teststick"; pgRef: cc.pg }
+        NdgActionPill { width: 210; visible: cc.inst && cc.stick;            text: "Copy logs to stick"; f: "installer.pulllog"; pgRef: cc.pg }
         NdgActionPill { width: 210; visible: cc.inst;                        text: "Uninstall"; f: "installer.uninstall"; pgRef: cc.pg } }
 }

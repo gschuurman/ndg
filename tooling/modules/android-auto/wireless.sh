@@ -126,7 +126,8 @@ P=$(pidof1 AppProjection); _w=0
 while [ -z "$P" ] && [ "$_w" -lt "${AA_WAIT_APP:-0}" ]; do [ $_w = 0 ] && mark "waiting up to ${AA_WAIT_APP}s for AppProjection (head unit still booting)"
   [ -f "$STOPF" ] && { mark "stop requested while waiting"; finish 0; }; sleep 2; _w=$((_w+2)); P=$(pidof1 AppProjection); done
 [ -n "$P" ] || { mark "REFUSED: AppProjection not running"; finish 3; }
-[ "$_w" -gt 0 ] && { mark "AppProjection up after ${_w}s; settling 5 s"; sleep 5; }
+[ "$_w" -gt 0 ] && { mark "AppProjection up after ${_w}s; settling (<=5s, until it has loaded its libs)"; sleep 1; _sw=0
+  while [ $_sw -lt 8 ]; do grep -q liblinux-head-unit.so /proc/$P/maps 2>/dev/null && break; sleep 0.5; _sw=$((_sw+1)); done; }
 echo "  AppProjection pid=$P smack=$(cat /proc/$P/attr/current 2>/dev/null) TracerPid=$(sed -n 's/^TracerPid:[[:space:]]*//p' /proc/$P/status)" >>"$L"
 mkdir -p "$D"; chmod 777 "$D"
 command -v chsmack >/dev/null 2>&1 && chsmack -a '*' "$D" >>"$L" 2>&1
@@ -171,7 +172,8 @@ grep -E "landmarks|RESOLVE|LANDMARK" "$NLOG" >>"$L" 2>/dev/null
 grep -q "landmarks VALIDATED" "$NLOG" || { mark "STOP: native landmarks not validated"; teardown landmarks; finish 6; }
 
 sec "S3 status + coldstart"
-send "$CMD" status; sleep 4
+_sl=$(wc -l <"$NLOG" 2>/dev/null || echo 0); send "$CMD" status
+_sw=0; while [ $_sw -lt 8 ] && [ "$(wc -l <"$NLOG" 2>/dev/null || echo 0)" -le "$_sl" ]; do sleep 0.5; _sw=$((_sw+1)); done
 [ "$MODE" = wired ] || send "$CMD" coldstart; [ "$MODE" = wired ] || wait_log "$NLOG" "coldstart: (NATIVE_COLD_START_READY|not needed|interface=|REFUSED)" 15
 grep -q "DeviceManager=0x" "$NLOG" && mark "S3 AA native ready (DeviceManager present)" || mark "S3 WARN DeviceManager not seen yet"
 [ "${AA_VER16:-0}" = 1 ] && { send "$CMD" "ver16 on"; sleep 1; }
@@ -231,8 +233,9 @@ network={
 }
 EOF
 chmod 600 /tmp/.ndg_ap_wpa.conf
-S=$(wc -l <"$L"); nohup wpa_supplicant -Dnl80211 -i"$W0" -c/tmp/.ndg_ap_wpa.conf >>"$L" 2>&1 & echo $! > /tmp/.ndg_ap_wpa.pid; sleep 10
-tail -n +$((S+1)) "$L" | grep -q AP-ENABLED && mark "S4 AP-ENABLED $PJ_SSID bssid=$BSSID hidden=$APH" || mark "S4 WARN no AP-ENABLED (see supplicant lines)"
+S=$(wc -l <"$L"); nohup wpa_supplicant -Dnl80211 -i"$W0" -c/tmp/.ndg_ap_wpa.conf >>"$L" 2>&1 & echo $! > /tmp/.ndg_ap_wpa.pid
+_aw=0; while [ $_aw -lt 20 ]; do tail -n +$((S+1)) "$L" 2>/dev/null | grep -q AP-ENABLED && break; sleep 0.5; _aw=$((_aw+1)); done
+tail -n +$((S+1)) "$L" | grep -q AP-ENABLED && mark "S4 AP-ENABLED $PJ_SSID bssid=$BSSID hidden=$APH (+$((_aw/2))s)" || mark "S4 WARN no AP-ENABLED after 10s (see supplicant lines)"
 printf 'start 10.10.0.10\nend 10.10.0.50\ninterface %s\nlease_file /tmp/.ndg_ap_udhcpd.leases\nopt router %s\nopt dns %s\nopt subnet 255.255.255.0\nopt lease 3600\n' "$W0" "$IP" "$IP" > /tmp/.ndg_ap_udhcpd.conf
 DH=""; if [ -x "$STG/busybox" ]; then DH="$STG/busybox udhcpd"; elif command -v udhcpd >/dev/null 2>&1; then DH=udhcpd; fi
 [ -z "$DH" ] && mark "S4 WARN no DHCP server available (phone needs static IP 10.10.0.x/24 gw $IP)"

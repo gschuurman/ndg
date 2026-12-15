@@ -54,7 +54,7 @@ the output, or if any value from `tooling/private/ndg-private.conf` does.
 | `pcap` | Wi-Fi packet capture to the stick (with ssh) | ✓ | – | ✓ | ssh | with the home Wi-Fi | – | – |
 | `user-scripts` | Payloads page: the user's own scripts from payloads/ on the stick, run on demand | ✓ | – | ✓ | hub | – | – | Tools › Payloads |
 | `devdocs` | developer docs on the stick | ✓ | – | ✓ | – | – | – | – |
-| `installer` | install / update / uninstall NDG on the head unit (boots without the stick) + stick version check | ✓ | ✓ | ✓ | core, hub | stick-watcher at plug (keeps the Installer card's install/version state fresh); installs nothing by itself | – | card NdgInstaller in settings |
+| `installer` | install / update / uninstall NDG on the head unit (boots without the stick) + stick version check + copy logs to the stick | ✓ | ✓ | ✓ | core, hub | stick-watcher at plug (keeps the Installer card's install/version state fresh); installs nothing by itself | – | card NdgInstaller in settings |
 | `carplay` | reserved settings for wireless CarPlay (not built yet) | – | – | – | – | – | `CP_WIRELESS_AUTO`=0<br>`CP_DPI`=0 | – |
 <!-- TABLE:END -->
 
