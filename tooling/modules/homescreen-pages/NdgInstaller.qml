@@ -46,11 +46,25 @@ NdgCard {
         NdgProv { anchors.verticalCenter: actT.verticalCenter; glyph: "i"; visible: cc.act !== ""
                   info: cc.act !== "" ? ("Last action:\n" + cc.act) : "" } }
 
+    // >>> mod:fastboot
+    // fast boot (modules/fastboot): state from /run/.ndg_fb/state via the installer JSON ("fb", "fbh")
+    property string fb: cc.s.fb || ""
+    property bool fbTripped: cc.fb.indexOf("tripped") === 0
+    Text { x: 0; y: 104; width: parent.width - 230; elide: Text.ElideRight; font.family: "HKMC_FONT_R"; font.pixelSize: 18
+           visible: cc.inst && cc.fb !== ""
+           color: cc.fbTripped ? "#D9A441" : (cc.fb.indexOf("on") === 0 ? "#5BD17A" : "#8A8F96")
+           text: cc.fbTripped ? "Fast boot switched itself off (" + cc.fb.substring(9) + ")"
+               : cc.fb.indexOf("on") === 0 ? ("Fast boot on" + (cc.s.fbh === 1 ? " · this boot healthy" : "") + " ·" + cc.fb.substring(3))
+               : ("Fast boot " + cc.fb) }
+    // <<< mod:fastboot
     // --- actions ---
     Column { x: parent.width - 212; y: -6; spacing: 10
         NdgActionPill { width: 210; visible: !cc.inst;                       text: "Install to head unit"; f: "installer.install";   pgRef: cc.pg }
         NdgActionPill { width: 210; visible: cc.inst && cc.stick && !cc.same; text: "Update to v" + (cc.s.stick_ver || "?"); f: "installer.update"; pgRef: cc.pg }
         NdgActionPill { width: 210; visible: cc.inst && cc.stick;            text: "Test stick (no install)"; f: "installer.teststick"; pgRef: cc.pg }
         NdgActionPill { width: 210; visible: cc.inst && cc.stick;            text: "Copy logs to stick"; f: "installer.pulllog"; pgRef: cc.pg }
+        // >>> mod:fastboot
+        NdgActionPill { width: 210; visible: cc.inst && cc.fbTripped;        text: "Re-enable fast boot"; f: "fastboot.reenable"; pgRef: cc.pg }
+        // <<< mod:fastboot
         NdgActionPill { width: 210; visible: cc.inst;                        text: "Uninstall"; f: "installer.uninstall"; pgRef: cc.pg } }
 }

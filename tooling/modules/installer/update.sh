@@ -29,8 +29,13 @@ rm -rf "$DEST.old" 2>/dev/null; mv "$DEST" "$DEST.old"
 if mv "$DEST.new" "$DEST"; then rm -rf "$DEST.old"; else mv "$DEST.old" "$DEST"; st "error: could not swap in the new build"; finish 4; fi
 
 # refresh the unit (paths are unchanged, but keep it in step with any new _boot.sh)
+record_stock_wifi
 root_rw
 write_unit
+drop_stale_fastboot
+# >>> mod:fastboot
+[ -f "$DEST/modules/fastboot/_unit.sh" ] && { . "$DEST/modules/fastboot/_unit.sh"; fb_write_unit; }
+# <<< mod:fastboot
 root_restore
 sync
 command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >>"$L" 2>&1

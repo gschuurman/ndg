@@ -57,6 +57,8 @@ else
 # a real time before naming the session, so almost every plug gets a proper timestamp. Only in the first ~20 s of boot (a
 # later plug already has a clock) and capped at ~6 s; never blocks if the clock genuinely never comes.
 TS=$(date +%Y%m%d-%H%M%S 2>/dev/null)
+# persisted boot (ndg.service): never wait for the clock - every second here delays wireless Android Auto
+[ "${NDG_LAUNCHER:-}" = persist ] && case "$TS" in 19700101*|"") TS="up$(cut -d. -f1 /proc/uptime 2>/dev/null)s";; esac
 case "$TS" in 19700101*|"")
   _cw=0; while [ "$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 99)" -lt 20 ] && [ "$_cw" -lt 12 ]; do sleep 0.5; _cw=$((_cw+1))
     TS=$(date +%Y%m%d-%H%M%S 2>/dev/null); case "$TS" in 19700101*|"") ;; *) break;; esac; done
@@ -161,6 +163,8 @@ fi
 # Runs in the background while the AA notice probe reads; the switch to RAM happens right after it. Into a NEW folder, then a
 # rename: a previous plug's processes keep their open files. Not enough RAM / copy failed = keep running from the stick (logged).
 RT=/tmp/.ndg_rt; RTCP=""
+# Persisted boot: the build is on the head unit's own flash (/rw_data/ndg), it cannot be pulled -> no RAM copy (saves seconds).
+[ "${NDG_LAUNCHER:-}" = persist ] && NDG_NO_RT=1
 if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ] && [ "${NDG_NO_RT:-0}" != 1 ] && [ -f "$HERE/payload.sh" ]; then
   _need=$(cd "$HERE" && du -sk payload.sh ndg_runner.sh modules payloads bin homescreen-pages 2>/dev/null | awk '{k+=$1} END{print k+0}')
   _free=$(df -Pk /tmp 2>/dev/null | tail -n 1 | sed 's/  */ /g' | cut -d' ' -f4)
@@ -178,7 +182,9 @@ fi
 # reads the Android Auto first-use-notice state as the car left it, before anything of ours runs (capped at 5 s: the
 # startup notice bind ran just before it; the probe reads AA state only). Log /tmp/.ndg_aa_notice.log, copied into this plug's folder at the end.
 if [ "$SUBRUN" != 1 ] && [ "${NDG_RT:-0}" != 1 ] && [ -f "$CODE/modules/android-auto/_aa_notice_probe.sh" ]; then
-  T 5 sh "$CODE/modules/android-auto/_aa_notice_probe.sh" plug </dev/null >/dev/null 2>&1; stamp "AA notice probe done"
+  if [ "${NDG_LAUNCHER:-}" = persist ]; then   # persisted boot: read-only evidence, never worth delaying the boot for
+    ( T 5 sh "$CODE/modules/android-auto/_aa_notice_probe.sh" plug ) </dev/null >/dev/null 2>&1 & stamp "AA notice probe (background)"
+  else T 5 sh "$CODE/modules/android-auto/_aa_notice_probe.sh" plug </dev/null >/dev/null 2>&1; stamp "AA notice probe done"; fi
 fi
 # <<< mod:android-auto
 if [ -n "$RTCP" ]; then
@@ -391,6 +397,12 @@ if [ ${#_psk} -lt 12 ]; then _psk=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/nul
 _ssid=$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p' /tmp/.ndg_support.json 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9')
 case "$_ssid" in ''|cartype*) _ssid=Gen5w;; esac
 export PJ_SSID="${_ssid}AA"; printf '%s' "$PJ_SSID" > /tmp/.ndg_aa_ssid 2>/dev/null
+# persisted install: remember Wi-Fi + hotspot name so the NEXT boot can start wireless AA before all of this
+# (installer/_boot.sh). Written only when it changes (flash).
+if [ "${NDG_LAUNCHER:-}" = persist ] && [ "$WIFI_HW" != -1 ]; then
+  _ab=$(printf 'WIFI_HW=%s\nSSID=%s' "$WIFI_HW" "$PJ_SSID")
+  [ "$(cat "$HERE/.ndg_aa_boot" 2>/dev/null)" = "$_ab" ] || { printf '%s\n' "$_ab" > "$HERE/.ndg_aa_boot"; sync; }
+fi
 # session watcher (wired / wireless / none -> /tmp/.ndg_aa_session) for the Android Auto page and re-arming
 [ -f "$CODE/modules/android-auto/_aa_session_watch.sh" ] && { ( sh "$CODE/modules/android-auto/_aa_session_watch.sh" "$HERE" ) </dev/null >/dev/null 2>&1 & }
 # wireless Android Auto at plug (AA_WIRELESS_AUTO=1). 77 waits for AppProjection itself and keeps ONE instance.

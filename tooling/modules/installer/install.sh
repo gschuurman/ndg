@@ -30,8 +30,13 @@ rm -rf "$DEST.old" 2>/dev/null; [ -d "$DEST" ] && mv "$DEST" "$DEST.old"
 if mv "$DEST.new" "$DEST"; then rm -rf "$DEST.old"; else [ -d "$DEST.old" ] && mv "$DEST.old" "$DEST"; st "error: could not move staging into place"; finish 4; fi
 
 # 2) the boot service (remount / rw only for the unit write, then back to ro)
+record_stock_wifi
 root_rw
 write_unit
+drop_stale_fastboot
+# >>> mod:fastboot
+[ -f "$DEST/modules/fastboot/_unit.sh" ] && { . "$DEST/modules/fastboot/_unit.sh"; fb_write_unit; }
+# <<< mod:fastboot
 root_restore
 sync
 command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >>"$L" 2>&1

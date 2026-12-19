@@ -77,11 +77,12 @@ FORCE=""; [ "${AA_FORCE:-0}" = 1 ] && FORCE=" force"
 pidof1(){ for p in $(pidof "$1" 2>/dev/null); do echo "$p"; return; done; }
 send(){ [ -p "$1" ] && { echo "$2" > "$1"; return 0; }; echo "  (no command FIFO $1)" >>"$L"; return 1; }
 wait_log(){ i=0; while [ $i -lt "$3" ]; do grep -qE "$2" "$1" 2>/dev/null && return 0; sleep 1; i=$((i+1)); done; return 1; }
-mark(){ echo "### $*" >>"$L"; printf '%s %s\n' "$(ts)" "$*" > /tmp/.ndg_aa_status 2>/dev/null; }
+mark(){ echo "### $*  [up $(cut -d' ' -f1 /proc/uptime 2>/dev/null)s]" >>"$L"; printf '%s %s\n' "$(ts)" "$*" > /tmp/.ndg_aa_status 2>/dev/null; }   # up = seconds since the head unit booted
 
 # ---------------------------------------------------------------- teardown (idempotent; used by revert/unplug/timeout)
 teardown(){
   echo "== teardown ($1) $(ts) ==" >>"$L"
+  [ -n "${APJ:-}" ] && { wait "$APJ" 2>/dev/null; APJ=""; }   # a background AP bring-up finishes first, then is torn down
   send "$VCMD" disarm 2>/dev/null; send "$CMD" stop 2>/dev/null
   send "$CMD" aastate 2>/dev/null; send "$CMD" "autoopen off" 2>/dev/null; send "$CMD" "notice factory" 2>/dev/null; sleep 2
   probe "76-before-teardown($1)"; dltgrab "teardown"
@@ -102,6 +103,55 @@ teardown(){
   cp "$NLOG" "$OUT/native.log" 2>/dev/null; cp "$VLOG" "$OUT/vbtd.log" 2>/dev/null; sync
 }
 
+# ---------------------------------------------------------------- S4+S5: the 5 GHz AP + firewall (full mode). Runs in the
+# background (ap_up &) while we wait for AppProjection; ap_join waits for it. Pids/conf go to files, so teardown finds them.
+ap_up(){
+sec "S4 5 GHz AP: $PJ_SSID ch$CH ($FREQ MHz) $IP (wpa_supplicant mode=2, from 75)"
+printf '%s' "$PJ_SSID" > /tmp/.ndg_aa_ssid 2>/dev/null   # the Android Auto page shows this name
+_cw=0; while [ -z "$(pidof1 connmand)" ] && [ $_cw -lt 20 ]; do sleep 0.5; _cw=$((_cw+1)); done   # boot: connman first, then we take wlan0
+[ $_cw -gt 0 ] && echo "  waited $((_cw/2))s for connmand" >>"$L"
+T 6 connmanctl tether wifi off >>"$L" 2>&1; T 6 connmanctl disable wifi >>"$L" 2>&1
+T 6 systemctl stop supplicantmanager.path supplicantmanager.service >>"$L" 2>&1
+for p in /proc/[0-9]*; do tr '\0' ' ' <"$p/cmdline" 2>/dev/null | grep -q '^wpa_supplicant\|/wpa_supplicant ' && kill -9 "${p#/proc/}" 2>/dev/null; done; sleep 1
+[ -d "/sys/class/net/$W0" ] || { grep -qi bcmdhd /proc/modules 2>/dev/null || run 15 modprobe bcmdhd; _w=0
+  while [ ! -d "/sys/class/net/$W0" ] && [ $_w -lt 30 ]; do sleep 1; _w=$((_w+1)); done; mark "S4 $W0 present after ${_w}s (early boot)"; }
+run 5 ip link set "$W0" down
+command -v wl >/dev/null 2>&1 && { run 4 wl -i "$W0" country PT; run 4 wl -i "$W0" chanspec "${CH}/20"; }
+run 4 iw dev "$W0" set type __ap; run 4 ip link set "$W0" up
+ip addr flush dev "$W0" 2>/dev/null; run 4 ip addr add "$IP/24" dev "$W0"
+BSSID=$(tr 'A-F' 'a-f' < /sys/class/net/$W0/address 2>/dev/null)
+mkdir -p /tmp/.ndg_ap_ctrl; cat > /tmp/.ndg_ap_wpa.conf <<EOF
+ctrl_interface=/tmp/.ndg_ap_ctrl
+ap_scan=2
+max_num_sta=2
+network={
+	ssid="$PJ_SSID"
+	mode=2
+	frequency=$FREQ
+	key_mgmt=WPA-PSK
+	proto=RSN
+	pairwise=CCMP
+	group=CCMP
+	psk="$PJ_PSK"
+	ignore_broadcast_ssid=$([ "$APH" = 1 ] && echo 1 || echo 0)
+}
+EOF
+chmod 600 /tmp/.ndg_ap_wpa.conf
+S=$(wc -l <"$L"); nohup wpa_supplicant -Dnl80211 -i"$W0" -c/tmp/.ndg_ap_wpa.conf >>"$L" 2>&1 & echo $! > /tmp/.ndg_ap_wpa.pid
+_aw=0; while [ $_aw -lt 20 ]; do tail -n +$((S+1)) "$L" 2>/dev/null | grep -q AP-ENABLED && break; sleep 0.5; _aw=$((_aw+1)); done
+tail -n +$((S+1)) "$L" | grep -q AP-ENABLED && mark "S4 AP-ENABLED $PJ_SSID bssid=$BSSID hidden=$APH (+$((_aw/2))s)" || mark "S4 WARN no AP-ENABLED after 10s (see supplicant lines)"
+printf 'start 10.10.0.10\nend 10.10.0.50\ninterface %s\nlease_file /tmp/.ndg_ap_udhcpd.leases\nopt router %s\nopt dns %s\nopt subnet 255.255.255.0\nopt lease 3600\n' "$W0" "$IP" "$IP" > /tmp/.ndg_ap_udhcpd.conf
+DH=""; if [ -x "$STG/busybox" ]; then DH="$STG/busybox udhcpd"; elif command -v udhcpd >/dev/null 2>&1; then DH=udhcpd; fi
+[ -z "$DH" ] && mark "S4 WARN no DHCP server available (phone needs static IP 10.10.0.x/24 gw $IP)"
+nohup $DH -f /tmp/.ndg_ap_udhcpd.conf >>"$L" 2>&1 & echo $! > /tmp/.ndg_ap_udhcpd.pid
+
+sec "S5 firewall: :5288 only from the AP subnet; DHCP on $W0"
+iptables -I INPUT 1 -p tcp --dport 5288 -j DROP
+iptables -I INPUT 1 -i "$W0" -p tcp --dport 5288 -s 10.10.0.0/24 -j ACCEPT
+iptables -I INPUT 1 -i "$W0" -p udp --dport 67 -j ACCEPT
+iptables -S INPUT 2>/dev/null | head -5 >>"$L"
+}
+
 if [ "${NDG_REVERT:-0}" = 1 ]; then
   sec "REVERT 76"; teardown revert
   P=$(pidof1 AppProjection); [ -n "$P" ] && grep -q ndg_aa_native.so /proc/$P/maps 2>/dev/null && { kill "$P"; echo "restarted AppProjection (pid $P) to unmap the helper" >>"$L"; }
@@ -113,7 +163,7 @@ case "$MODE" in selftest|full|wired) ;; *) mark "REFUSED: unknown NDG_AA_MODE=$M
 # no Wi-Fi chip (pcb_version 11/12, payload.sh WIFI_HW=0 -> core/_support.sh AA_WIRELESS_OK=0): wireless AA cannot work; wired can
 if [ "$MODE" = full ] && grep -q '^AA_WIRELESS_OK=0' /tmp/.ndg_car.conf 2>/dev/null; then
   mark "REFUSED: this head unit has no Wi-Fi chip (pcb_version $(sed -n 's/^PCB=//p' /tmp/.ndg_car.conf)) - wireless Android Auto is not possible; the USB-cable features still work"; finish 2; fi
-probe "76-start(before-native-helper)"   # READ-ONLY, before we inject/patch anything in this module
+( probe "76-start(before-native-helper)" ) </dev/null >/dev/null 2>&1 &   # READ-ONLY evidence; background (a first run greps /Data for seconds)
 ok=1; _vb="/app/bin/vbtd-51 $EXP_VBT"; [ "$MODE" = wired ] && _vb=""   # wired: vbtd is never touched
 for pair in "/app/bin/AppProjection $EXP_APP" "/app/lib/liblinux-head-unit.so $EXP_LHU" $([ -n "$_vb" ] && echo "VB") "/app/lib/libreceiver-lib.so $EXP_RCV"; do
   [ "$pair" = VB ] && pair=$_vb
@@ -121,14 +171,6 @@ for pair in "/app/bin/AppProjection $EXP_APP" "/app/lib/liblinux-head-unit.so $E
   case ",$want," in *",${got:-none},"*) true;; *) false;; esac && echo "  fingerprint OK  $f" >>"$L" || { echo "  fingerprint MISMATCH $f got=$got" >>"$L"; ok=0; }
 done
 [ $ok = 1 ] || { mark "REFUSED: firmware differs from the validated build"; finish 2; }
-# At-plug start (payload.sh AAEARLY): the head unit may still be booting -> wait for AppProjection (AA_WAIT_APP s).
-P=$(pidof1 AppProjection); _w=0
-while [ -z "$P" ] && [ "$_w" -lt "${AA_WAIT_APP:-0}" ]; do [ $_w = 0 ] && mark "waiting up to ${AA_WAIT_APP}s for AppProjection (head unit still booting)"
-  [ -f "$STOPF" ] && { mark "stop requested while waiting"; finish 0; }; sleep 2; _w=$((_w+2)); P=$(pidof1 AppProjection); done
-[ -n "$P" ] || { mark "REFUSED: AppProjection not running"; finish 3; }
-[ "$_w" -gt 0 ] && { mark "AppProjection up after ${_w}s; settling (<=5s, until it has loaded its libs)"; sleep 1; _sw=0
-  while [ $_sw -lt 8 ]; do grep -q liblinux-head-unit.so /proc/$P/maps 2>/dev/null && break; sleep 0.5; _sw=$((_sw+1)); done; }
-echo "  AppProjection pid=$P smack=$(cat /proc/$P/attr/current 2>/dev/null) TracerPid=$(sed -n 's/^TracerPid:[[:space:]]*//p' /proc/$P/status)" >>"$L"
 mkdir -p "$D"; chmod 777 "$D"
 command -v chsmack >/dev/null 2>&1 && chsmack -a '*' "$D" >>"$L" 2>&1
 echo "  $D smack=$(cat /proc/self/attr/current 2>/dev/null)->dir $(ls -Zd "$D" 2>/dev/null | awk '{print $1}')" >>"$L"
@@ -159,6 +201,18 @@ sha256sum "$STG"/* >>"$L" 2>&1
 [ -f "$NDG_MODS/android-auto/_aa_session_watch.sh" ] && ( sh "$NDG_MODS/android-auto/_aa_session_watch.sh" "$USB_ROOT" ) </dev/null >/dev/null 2>&1 &
 # (the maintainer): pulling the stick is no longer a kill switch (only logging stops); Stop (81), "Revert features" or a
 # head-unit reboot without the stick end it.
+
+# full mode: the 5 GHz AP (S4/S5) comes up IN PARALLEL with the wait for AppProjection + the helper (S2/S3); joined before S6
+APJ=""; if [ "$MODE" = full ]; then ap_up & APJ=$!; echo "  AP bring-up started in the background (pid $APJ)" >>"$L"; fi
+ap_join(){ [ -n "$APJ" ] || return 0; wait "$APJ" 2>/dev/null; APJ=""; BSSID=$(tr 'A-F' 'a-f' < /sys/class/net/$W0/address 2>/dev/null); }
+# At-plug / boot start: the head unit may still be booting -> wait for AppProjection (AA_WAIT_APP s), polled every 0.5 s
+P=$(pidof1 AppProjection); _w=0; _hw=0
+while [ -z "$P" ] && [ "$_hw" -lt "$(( ${AA_WAIT_APP:-0} * 2 ))" ]; do [ $_hw = 0 ] && mark "waiting up to ${AA_WAIT_APP}s for AppProjection (head unit still booting)"
+  [ -f "$STOPF" ] && { mark "stop requested while waiting"; ap_join; teardown stop-while-waiting; finish 0; }; sleep 0.5; _hw=$((_hw+1)); _w=$((_hw/2)); P=$(pidof1 AppProjection); done
+[ -n "$P" ] || { mark "REFUSED: AppProjection not running"; ap_join; teardown no-appprojection; finish 3; }
+[ "$_hw" -gt 0 ] && { mark "AppProjection up after ${_w}s (uptime $(cut -d' ' -f1 /proc/uptime)); settling (<=5s, until it has loaded its libs)"; sleep 1; _sw=0
+  while [ $_sw -lt 8 ]; do grep -q liblinux-head-unit.so /proc/$P/maps 2>/dev/null && break; sleep 0.5; _sw=$((_sw+1)); done; }
+echo "  AppProjection pid=$P smack=$(cat /proc/$P/attr/current 2>/dev/null) TracerPid=$(sed -n 's/^TracerPid:[[:space:]]*//p' /proc/$P/status)" >>"$L"
 
 sec "S2 inject helper into AppProjection"
 if grep -q ndg_aa_native.so /proc/$P/maps 2>/dev/null; then echo "  helper already loaded in pid $P" >>"$L"
@@ -204,48 +258,8 @@ if [ "$MODE" != full ]; then
 fi
 
 # ================================================================ FULL MODE
-sec "S4 5 GHz AP: $PJ_SSID ch$CH ($FREQ MHz) $IP (wpa_supplicant mode=2, from 75)"
-printf '%s' "$PJ_SSID" > /tmp/.ndg_aa_ssid 2>/dev/null   # the Android Auto page shows this name
-T 6 connmanctl tether wifi off >>"$L" 2>&1; T 6 connmanctl disable wifi >>"$L" 2>&1
-T 6 systemctl stop supplicantmanager.path supplicantmanager.service >>"$L" 2>&1
-for p in /proc/[0-9]*; do tr '\0' ' ' <"$p/cmdline" 2>/dev/null | grep -q '^wpa_supplicant\|/wpa_supplicant ' && kill -9 "${p#/proc/}" 2>/dev/null; done; sleep 1
-[ -d "/sys/class/net/$W0" ] || { grep -qi bcmdhd /proc/modules 2>/dev/null || run 15 modprobe bcmdhd; _w=0
-  while [ ! -d "/sys/class/net/$W0" ] && [ $_w -lt 30 ]; do sleep 1; _w=$((_w+1)); done; mark "S4 $W0 present after ${_w}s (early boot)"; }
-run 5 ip link set "$W0" down
-command -v wl >/dev/null 2>&1 && { run 4 wl -i "$W0" country PT; run 4 wl -i "$W0" chanspec "${CH}/20"; }
-run 4 iw dev "$W0" set type __ap; run 4 ip link set "$W0" up
-ip addr flush dev "$W0" 2>/dev/null; run 4 ip addr add "$IP/24" dev "$W0"
-BSSID=$(tr 'A-F' 'a-f' < /sys/class/net/$W0/address 2>/dev/null)
-mkdir -p /tmp/.ndg_ap_ctrl; cat > /tmp/.ndg_ap_wpa.conf <<EOF
-ctrl_interface=/tmp/.ndg_ap_ctrl
-ap_scan=2
-max_num_sta=2
-network={
-	ssid="$PJ_SSID"
-	mode=2
-	frequency=$FREQ
-	key_mgmt=WPA-PSK
-	proto=RSN
-	pairwise=CCMP
-	group=CCMP
-	psk="$PJ_PSK"
-	ignore_broadcast_ssid=$([ "$APH" = 1 ] && echo 1 || echo 0)
-}
-EOF
-chmod 600 /tmp/.ndg_ap_wpa.conf
-S=$(wc -l <"$L"); nohup wpa_supplicant -Dnl80211 -i"$W0" -c/tmp/.ndg_ap_wpa.conf >>"$L" 2>&1 & echo $! > /tmp/.ndg_ap_wpa.pid
-_aw=0; while [ $_aw -lt 20 ]; do tail -n +$((S+1)) "$L" 2>/dev/null | grep -q AP-ENABLED && break; sleep 0.5; _aw=$((_aw+1)); done
-tail -n +$((S+1)) "$L" | grep -q AP-ENABLED && mark "S4 AP-ENABLED $PJ_SSID bssid=$BSSID hidden=$APH (+$((_aw/2))s)" || mark "S4 WARN no AP-ENABLED after 10s (see supplicant lines)"
-printf 'start 10.10.0.10\nend 10.10.0.50\ninterface %s\nlease_file /tmp/.ndg_ap_udhcpd.leases\nopt router %s\nopt dns %s\nopt subnet 255.255.255.0\nopt lease 3600\n' "$W0" "$IP" "$IP" > /tmp/.ndg_ap_udhcpd.conf
-DH=""; if [ -x "$STG/busybox" ]; then DH="$STG/busybox udhcpd"; elif command -v udhcpd >/dev/null 2>&1; then DH=udhcpd; fi
-[ -z "$DH" ] && mark "S4 WARN no DHCP server available (phone needs static IP 10.10.0.x/24 gw $IP)"
-nohup $DH -f /tmp/.ndg_ap_udhcpd.conf >>"$L" 2>&1 & echo $! > /tmp/.ndg_ap_udhcpd.pid
-
-sec "S5 firewall: :5288 only from the AP subnet; DHCP on $W0"
-iptables -I INPUT 1 -p tcp --dport 5288 -j DROP
-iptables -I INPUT 1 -i "$W0" -p tcp --dport 5288 -s 10.10.0.0/24 -j ACCEPT
-iptables -I INPUT 1 -i "$W0" -p udp --dport 67 -j ACCEPT
-iptables -S INPUT 2>/dev/null | head -5 >>"$L"
+ap_join   # the AP was started in the background before the AppProjection wait (ap_up)
+[ -n "$BSSID" ] || BSSID=$(tr 'A-F' 'a-f' < /sys/class/net/$W0/address 2>/dev/null)
 
 # >>> mod:ssh
 # ---- optional SSH on the AA hotspot (AA_AP_SSH=1). Same patched dropbear + key-only auth as payload.sh's home SSH. ----

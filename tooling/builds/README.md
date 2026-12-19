@@ -55,6 +55,7 @@ the output, or if any value from `tooling/private/ndg-private.conf` does.
 | `user-scripts` | Payloads page: the user's own scripts from payloads/ on the stick, run on demand | ✓ | – | ✓ | hub | – | – | Tools › Payloads |
 | `devdocs` | developer docs on the stick | ✓ | – | ✓ | – | – | – | – |
 | `installer` | install / update / uninstall NDG on the head unit (boots without the stick) + stick version check + copy logs to the stick | ✓ | ✓ | ✓ | core, hub | stick-watcher at plug (keeps the Installer card's install/version state fresh); installs nothing by itself | – | card NdgInstaller in settings |
+| `fastboot` | fast boot for the persisted install: AppProjection starts with the home screen (wireless Android Auto sooner), Qt JIT, async home screen, quieter DLT (S.B.R.I.G.A.T.I. tier 1, adapted) | – | ✓ | ✓ | core, installer | at boot (ndg-early.service, before the car's AppLauncher) when NDG is installed on the head unit and FASTBOOT=1 | `FASTBOOT`=cd=1, cddev=1 · 0,1<br>`FASTBOOT_JIT`=1 · 0,1<br>`FASTBOOT_DLT`=1 · 0,1<br>`FASTBOOT_HOME`=1 · 0,1 | – |
 | `carplay` | reserved settings for wireless CarPlay (not built yet) | – | – | – | – | – | `CP_WIRELESS_AUTO`=0<br>`CP_DPI`=0 | – |
 <!-- TABLE:END -->
 
