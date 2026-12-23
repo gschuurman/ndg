@@ -11,6 +11,11 @@
 #   3. DLT           RAM bind of /rw_data/dlt/dlt.conf with ContextLogLevel 2 (errors only)       (FASTBOOT_DLT)
 #   4. home screen   RAM binds: off-screen home pages + map/media widgets load asynchronously,
 #                    six widget plugins a petrol Ceed never shows get an empty .pluginspec         (FASTBOOT_HOME)
+#   5. AA preload    NDG's AA helper is in AppProjection and the SPP bridge in vbtd-51 FROM THEIR START, instead of being
+#                    injected (ptrace) into the running programs later. A RAM copy of a library only that program loads
+#                    (AppProjection: libCarPlayAppFramework.so, vbtd-51: libjsoncpp.so.1.8.4), sha256-checked, gets one
+#                    extra DT_NEEDED entry (bin/ndg_addneeded) and is bound over the original. LD_PRELOAD cannot do this:
+#                    their Smack exec label makes it a secure exec, which ignores LD_PRELOAD.        (FASTBOOT_PRELOAD)
 # REVERSIBLE: apart from the launch-order file, every change is a bind mount from /run (RAM): if this unit does not run,
 # the next boot is stock. Nothing on /app is ever written. Uninstall removes the unit, the binds and the launch order.
 # SAFETY SWITCH: this boot is marked "pending"; fastboot/_health.sh (from ndg.service) clears it once Home and
@@ -108,6 +113,35 @@ if [ "$(sv FASTBOOT_HOME 1)" = 1 ]; then
   for p in CCSSportsWidget DriverTalkWidget PHEVVehicleOSDWidget WorldCupWidget OlympicsWidget NModeAwWidget; do
     f=/app/plugins/$p/$p.pluginspec; [ -f "$f" ] && ! is_mnt "$f" && bindf "$R/empty.pluginspec" "$f" && np=$((np+1))
   done; [ $np -gt 0 ] && done_="$done_ plugins:$np"
+fi
+
+# ---- 5. AA preload: helper in AppProjection + SPP bridge in vbtd-51 from their start (no ptrace inject at run time)
+EXP_CPF=e3603e6b0744cf07724cc5cc79ea01ea3d9207d7eaf37c544c7ce26536ecd7a2   # /app/lib/libCarPlayAppFramework.so 260128 (only AppProjection)
+EXP_JSC=771a8f59e85f9b498f2c2f479ecb8b5b249bb8dfa3b176f7cc80d93567e29f8b   # /usr/lib/libjsoncpp.so.1.8.4 260128 (vbtd-51/-63 only)
+if [ "$(sv FASTBOOT_PRELOAD 1)" = 1 ] && [ -f "$DEST/bin/ndg_addneeded" ] && [ -f "$DEST/bin/ndg_aa_native.so" ]; then
+  B=/run/.ndg_aa_bin; AAD=/run/ndg_aa; o=""
+  while read -r _d mp t opts _r; do [ "$mp" = /run ] && o="$t,$opts"; done < /proc/mounts
+  _x=0; case "$o" in tmpfs,*) case ",$o," in *,noexec,*) ;; *) _x=1;; esac;; esac
+  case $_x in 0) log "  preload: /run is not an exec-capable tmpfs ($o) - skipped";;
+  1)
+    mkdir -p "$B" "$AAD" && chmod 755 "$B" && chmod 777 "$AAD"
+    command -v chsmack >/dev/null 2>&1 && chsmack -a '*' "$B" "$AAD" 2>/dev/null
+    for f in ndg_aa_native.so ndg_vbtd_bridge.so; do
+      [ -f "$DEST/bin/$f" ] && cp "$DEST/bin/$f" "$B/$f.ndgnew" && chmod 644 "$B/$f.ndgnew" && mv -f "$B/$f.ndgnew" "$B/$f"
+      command -v chsmack >/dev/null 2>&1 && chsmack -a '*' "$B/$f" 2>/dev/null
+    done
+    cp "$DEST/bin/ndg_addneeded" "$R/ndg_addneeded" && chmod 755 "$R/ndg_addneeded"
+    # pre LIB EXP_SHA HELPER TAG
+    pre(){ [ -f "$B/$3" ] || { log "  preload $4: $B/$3 missing - skipped"; return 1; }
+      is_mnt "$1" && { log "  preload $4: $1 already bound - skipped"; return 1; }
+      [ "$(sha "$1")" = "$2" ] || { log "  preload $4: $1 differs from 260128 - left stock"; return 1; }
+      _o="$R/pre-${1##*/}"
+      "$R/ndg_addneeded" "$1" "$_o" "$B/$3" >>"$LOG" 2>&1 || { rm -f "$_o"; log "  preload $4: patch REFUSED - left stock"; return 1; }
+      chmod 755 "$_o"; bindf "$_o" "$1" && : > "$R/pre-$4"; }
+    pre /app/lib/libCarPlayAppFramework.so "$EXP_CPF" ndg_aa_native.so aa && done_="$done_ preload:aa"
+    [ -f "$B/ndg_vbtd_bridge.so" ] && pre /usr/lib/libjsoncpp.so.1.8.4 "$EXP_JSC" ndg_vbtd_bridge.so bt && done_="$done_ preload:bt"
+    ;;
+  esac
 fi
 
 : > /run/.ndg_early.done

@@ -22,6 +22,8 @@ rm -rf "$DEST.new" 2>/dev/null; mkdir -p "$DEST.new" || { st "error: cannot writ
     case "$item" in logs|payloads|recordings|VarUpgrade|ndg-switch.conf) continue;; esac
     cp -a "$item" "$DEST.new/" 2>/dev/null
   done )
+# keep the head unit's own boot caches (AA-first start: hotspot name + Wi-Fi present; firmware hash cache) across the update
+for _k in .ndg_aa_boot .fpcache; do [ -f "$DEST/$_k" ] && [ ! -f "$DEST.new/$_k" ] && cp -p "$DEST/$_k" "$DEST.new/$_k" 2>/dev/null; done
 [ -f "$DEST.new/payload.sh" ] && [ -f "$DEST.new/modules/installer/_boot.sh" ] || { st "error: copy to /rw_data failed"; rm -rf "$DEST.new"; finish 4; }
 chmod -R u+rwX "$DEST.new" 2>/dev/null
 

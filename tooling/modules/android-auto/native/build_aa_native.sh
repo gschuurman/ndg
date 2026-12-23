@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build ndg_inject + ndg_aa_native.so for the Inster head unit (x86-64, car glibc 2.25).
+# Build ndg_inject + ndg_aa_native.so + ndg_vbtd_bridge.so + ndg_addneeded (fast boot preload) for the Inster head unit (x86-64, car glibc 2.25).
 # Built in debian:jessie (glibc 2.19 < 2.25) so nothing needs a newer GLIBC symbol version.
 # Output -> dev/tooling/bin/{ndg_inject,ndg_aa_native.so}.  Usage: ./build_aa_native.sh [NO_DOCKER=1]
 set -eu
@@ -8,7 +8,8 @@ CF="-std=gnu99 -O2 -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing -D_F
 CMD="gcc $CF -o /out/ndg_inject /src/ndg_inject.c && \
      gcc $CF -shared -fPIC -fvisibility=hidden -o /out/ndg_aa_native.so /src/ndg_aa_native.c -ldl -lpthread && \
      gcc $CF -shared -fPIC -fvisibility=hidden -o /out/ndg_vbtd_bridge.so /src/ndg_vbtd_bridge.c -ldl -lpthread && \
-     strip /out/ndg_inject /out/ndg_aa_native.so /out/ndg_vbtd_bridge.so"
+     gcc $CF -o /out/ndg_addneeded /src/ndg_addneeded.c && \
+     strip /out/ndg_inject /out/ndg_aa_native.so /out/ndg_vbtd_bridge.so /out/ndg_addneeded"
 if [ "${NO_DOCKER:-0}" = 1 ]; then
   mkdir -p /tmp/ndgaa; sh -c "$(echo "$CMD" | sed "s#/out#$OUT#g; s#/src#$HERE#g")"
 else
@@ -19,9 +20,9 @@ else
       apt-get -o Acquire::Check-Valid-Until=false update >/dev/null 2>&1 || true
       apt-get -o Acquire::Check-Valid-Until=false --allow-unauthenticated --force-yes install -y --no-install-recommends gcc libc6-dev >/dev/null
     fi
-    $CMD && chown $(id -u):$(id -g) /out/ndg_inject /out/ndg_aa_native.so /out/ndg_vbtd_bridge.so"
+    $CMD && chown $(id -u):$(id -g) /out/ndg_inject /out/ndg_aa_native.so /out/ndg_vbtd_bridge.so /out/ndg_addneeded"
 fi
-for f in ndg_inject ndg_aa_native.so ndg_vbtd_bridge.so; do
+for f in ndg_inject ndg_aa_native.so ndg_vbtd_bridge.so ndg_addneeded; do
   echo "$(sha256sum "$OUT/$f" | cut -c1-64)  bin/$f"
   objdump -T "$OUT/$f" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1 | sed "s/^/   max glibc symbol version: /"
 done

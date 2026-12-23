@@ -76,7 +76,7 @@ AAUUID="4DE17A00-52CB-11E6-BDF4-0800200C9A66"
 FORCE=""; [ "${AA_FORCE:-0}" = 1 ] && FORCE=" force"
 pidof1(){ for p in $(pidof "$1" 2>/dev/null); do echo "$p"; return; done; }
 send(){ [ -p "$1" ] && { echo "$2" > "$1"; return 0; }; echo "  (no command FIFO $1)" >>"$L"; return 1; }
-wait_log(){ i=0; while [ $i -lt "$3" ]; do grep -qE "$2" "$1" 2>/dev/null && return 0; sleep 1; i=$((i+1)); done; return 1; }
+wait_log(){ i=0; while [ $i -lt $(( $3 * 4 )) ]; do grep -qE "$2" "$1" 2>/dev/null && return 0; sleep 0.25; i=$((i+1)); done; return 1; }   # $3 s, polled 4x/s
 mark(){ echo "### $*  [up $(cut -d' ' -f1 /proc/uptime 2>/dev/null)s]" >>"$L"; printf '%s %s\n' "$(ts)" "$*" > /tmp/.ndg_aa_status 2>/dev/null; }   # up = seconds since the head unit booted
 
 # ---------------------------------------------------------------- teardown (idempotent; used by revert/unplug/timeout)
@@ -164,10 +164,16 @@ case "$MODE" in selftest|full|wired) ;; *) mark "REFUSED: unknown NDG_AA_MODE=$M
 if [ "$MODE" = full ] && grep -q '^AA_WIRELESS_OK=0' /tmp/.ndg_car.conf 2>/dev/null; then
   mark "REFUSED: this head unit has no Wi-Fi chip (pcb_version $(sed -n 's/^PCB=//p' /tmp/.ndg_car.conf)) - wireless Android Auto is not possible; the USB-cable features still work"; finish 2; fi
 ( probe "76-start(before-native-helper)" ) </dev/null >/dev/null 2>&1 &   # READ-ONLY evidence; background (a first run greps /Data for seconds)
+# /app is the read-only firmware: a file's sha256 is cached by path + size + mtime + inode, so the 4 big binaries are hashed
+# once per install instead of at every boot (~5 s on the car). Any change to the file (or a bind over it) = a new key.
+FPC=/rw_data/ndg/.fpcache
+fpsha(){ _st=$(stat -c '%s %Y %i' "$1" 2>/dev/null); [ -n "$_st" ] || return 0
+  if [ -f "$FPC" ]; then while read -r _p _s _m _i _h; do [ "$_p $_s $_m $_i" = "$1 $_st" ] && { echo "$_h"; return 0; }; done < "$FPC"; fi
+  _h=$(sha256sum "$1" 2>/dev/null | cut -c1-64); [ -n "$_h" ] && [ -d "${FPC%/*}" ] && echo "$1 $_st $_h" >> "$FPC" 2>/dev/null; echo "$_h"; }
 ok=1; _vb="/app/bin/vbtd-51 $EXP_VBT"; [ "$MODE" = wired ] && _vb=""   # wired: vbtd is never touched
 for pair in "/app/bin/AppProjection $EXP_APP" "/app/lib/liblinux-head-unit.so $EXP_LHU" $([ -n "$_vb" ] && echo "VB") "/app/lib/libreceiver-lib.so $EXP_RCV"; do
   [ "$pair" = VB ] && pair=$_vb
-  f=${pair% *}; want=${pair#* }; got=$(sha256sum "$f" 2>/dev/null | cut -c1-64)
+  f=${pair% *}; want=${pair#* }; got=$(fpsha "$f")
   case ",$want," in *",${got:-none},"*) true;; *) false;; esac && echo "  fingerprint OK  $f" >>"$L" || { echo "  fingerprint MISMATCH $f got=$got" >>"$L"; ok=0; }
 done
 [ $ok = 1 ] || { mark "REFUSED: firmware differs from the validated build"; finish 2; }
@@ -215,12 +221,24 @@ while [ -z "$P" ] && [ "$_hw" -lt "$(( ${AA_WAIT_APP:-0} * 2 ))" ]; do [ $_hw = 
 echo "  AppProjection pid=$P smack=$(cat /proc/$P/attr/current 2>/dev/null) TracerPid=$(sed -n 's/^TracerPid:[[:space:]]*//p' /proc/$P/status)" >>"$L"
 
 sec "S2 inject helper into AppProjection"
-if grep -q ndg_aa_native.so /proc/$P/maps 2>/dev/null; then echo "  helper already loaded in pid $P" >>"$L"
+# Never inject into an AppProjection that is still starting up (car 2026-12-23: an inject ~11 s after its start killed it,
+# wired AA too). Wait until it has run AA_INJECT_MIN_AGE s (default 20); a restart in the meantime = wait for the new one.
+p_age(){ _t=$(sed 's/.*) //' /proc/$1/stat 2>/dev/null | cut -d' ' -f20); [ -n "$_t" ] || { echo 999; return; }
+  echo $(( $(cut -d. -f1 /proc/uptime) - _t / 100 )); }
+MINAGE=${AA_INJECT_MIN_AGE:-20}
+if ! grep -q ndg_aa_native.so /proc/$P/maps 2>/dev/null && [ "$(p_age "$P")" -lt "$MINAGE" ]; then
+  mark "S2 AppProjection (pid $P) is only $(p_age "$P")s old - letting it finish its own start-up first (inject at ${MINAGE}s)"
+  while :; do [ -f "$STOPF" ] && { mark "stop requested while waiting"; ap_join; teardown stop-while-waiting; finish 0; }
+    _np=$(pidof1 AppProjection); [ -n "$_np" ] && [ "$_np" != "$P" ] && { echo "  AppProjection restarted: pid $P -> $_np" >>"$L"; P=$_np; }
+    [ -n "$_np" ] && [ "$(p_age "$P")" -ge "$MINAGE" ] && break; sleep 0.5; done
+  grep -q liblinux-head-unit.so /proc/$P/maps 2>/dev/null || sleep 2
+fi
+if grep -q ndg_aa_native.so /proc/$P/maps 2>/dev/null; then echo "  helper already loaded in pid $P$([ -f /run/.ndg_fb/pre-aa ] && echo ' (fast boot: preloaded at program start, no inject)')" >>"$L"
 else
   run 30 "$STG/ndg_inject" "$P" "$STG/ndg_aa_native.so"; sleep 1
   grep -q ndg_aa_native.so /proc/$P/maps 2>/dev/null || { mark "STOP: inject into AppProjection failed (alive=$([ -d /proc/$P ] && echo yes || echo NO))"; teardown inject-fail; finish 5; }
 fi
-mark "S2 INJECTED native helper (pid $P)"
+[ -f /run/.ndg_fb/pre-aa ] && grep -q ndg_aa_native.so /proc/$P/maps 2>/dev/null && mark "S2 native helper PRELOADED (pid $P)" || mark "S2 INJECTED native helper (pid $P)"
 wait_log "$NLOG" "worker: ready" 5 || mark "WARN: no helper log - SMACK may block AppProjection writing $D"
 grep -E "landmarks|RESOLVE|LANDMARK" "$NLOG" >>"$L" 2>/dev/null
 grep -q "landmarks VALIDATED" "$NLOG" || { mark "STOP: native landmarks not validated"; teardown landmarks; finish 6; }
@@ -228,7 +246,7 @@ grep -q "landmarks VALIDATED" "$NLOG" || { mark "STOP: native landmarks not vali
 sec "S3 status + coldstart"
 _sl=$(wc -l <"$NLOG" 2>/dev/null || echo 0); send "$CMD" status
 _sw=0; while [ $_sw -lt 8 ] && [ "$(wc -l <"$NLOG" 2>/dev/null || echo 0)" -le "$_sl" ]; do sleep 0.5; _sw=$((_sw+1)); done
-[ "$MODE" = wired ] || send "$CMD" coldstart; [ "$MODE" = wired ] || wait_log "$NLOG" "coldstart: (NATIVE_COLD_START_READY|not needed|interface=|REFUSED)" 15
+[ "$MODE" = wired ] || send "$CMD" coldstart; [ "$MODE" = wired ] || wait_log "$NLOG" "coldstart: (NATIVE_COLD_START_READY|not needed|interface=|REFUSED)" 75
 grep -q "DeviceManager=0x" "$NLOG" && mark "S3 AA native ready (DeviceManager present)" || mark "S3 WARN DeviceManager not seen yet"
 [ "${AA_VER16:-0}" = 1 ] && { send "$CMD" "ver16 on"; sleep 1; }
 # AA size (DPI): taps 78/79/80 store the choice in /tmp/.ndg_aa_dpi (tmpfs); applied here, before the phone connects
@@ -237,10 +255,10 @@ _dpi=$(tr -cd '0-9' < /tmp/.ndg_aa_dpi 2>/dev/null); [ -n "$_dpi" ] && { send "$
 # session (evidence: "1" = the car's own store says show it) and starts a 2 Hz state watch (aawatch lines in native.log).
 sv(){ sed -n "s/^$1=\([0-9]*\).*/\1/p" /tmp/.ndg_settings.conf 2>/dev/null | head -n 1; }
 AAO=$(sv AA_AUTO_OPEN); AAO=${AA_AUTO_OPEN:-${AAO:-0}}; ANS=$(sv AA_NOTICE_SKIP); ANS=${AA_NOTICE_SKIP:-${ANS:-0}}
-send "$CMD" aastate; sleep 1; probe "76-after-native-helper"
+send "$CMD" aastate; ( probe "76-after-native-helper" ) </dev/null >/dev/null 2>&1 &   # evidence only: never on the critical path
 if [ "$MODE" != selftest ] && [ "$ANS" = 1 ]; then send "$CMD" "notice skip"; else send "$CMD" "notice factory"; fi
 if [ "$MODE" != selftest ] && [ "$AAO" = 1 ]; then send "$CMD" "autoopen on ${AA_OPEN_DELAY:-4}"; else send "$CMD" "autoopen off"; fi
-sleep 1; grep -E "AA start-up landmarks|^.{15}aastate:|notice: |autoopen: " "$NLOG" 2>/dev/null | tail -n 5 >>"$L"
+_sw=0; while [ $_sw -lt 15 ] && ! grep -q "autoopen: " "$NLOG" 2>/dev/null; do sleep 0.2; _sw=$((_sw+1)); done; grep -E "AA start-up landmarks|^.{15}aastate:|notice: |autoopen: " "$NLOG" 2>/dev/null | tail -n 5 >>"$L"
 grep -q "stored APP_PROJECTION_AA_INITPOPUP_SHOW" "$NLOG" 2>/dev/null && mark "S3 AA_NOTICE_SKIP=$ANS AA_AUTO_OPEN=$AAO; notice flag (PCL read in AppProjection): $(sed -n 's/.*stored APP_PROJECTION_AA_INITPOPUP_SHOW = \(.*\) ; notice patch.*/\1/p' "$NLOG" | tail -n 1)" \
   || mark "S3 AA_NOTICE_SKIP=$ANS AA_AUTO_OPEN=$AAO (helper without the start-up controls - AppProjection still has an older helper loaded?)"
 
@@ -288,16 +306,16 @@ fi
 
 sec "S6 native session armed (WifiInfo = our AP) - waits for the SPP bridge"
 echo "$FREQ" > "$D/chan_mhz" 2>/dev/null; chmod 644 "$D/chan_mhz" 2>/dev/null   # AP channel for the WPP version request (fixes phone status -8)
-send "$CMD" "start $IP 5288 $PJ_SSID $PJ_PSK $BSSID$FORCE"; sleep 1
+send "$CMD" "start $IP 5288 $PJ_SSID $PJ_PSK $BSSID$FORCE"
 wait_log "$NLOG" "bridge: waiting for the SPP bridge" 5 && mark "S6 native listening on $D/spp.sock" || { mark "STOP: native start failed"; teardown native-start; finish 7; }
 
 sec "S7 inject + arm the vbtd SPP bridge (no vbtd restart)"
 V=$(pidof1 vbtd-51); [ -n "$V" ] || V=$(for p in /proc/[0-9]*; do [ "$(readlink $p/exe 2>/dev/null)" = /app/bin/vbtd-51 ] && echo ${p#/proc/}; done | head -1)
 [ -n "$V" ] || { mark "STOP: vbtd-51 not running"; teardown no-vbtd; finish 8; }
 echo "  vbtd-51 pid=$V smack=$(cat /proc/$V/attr/current 2>/dev/null)" >>"$L"
-if ! grep -q ndg_vbtd_bridge.so /proc/$V/maps 2>/dev/null; then run 30 "$STG/ndg_inject" "$V" "$STG/ndg_vbtd_bridge.so"; sleep 1; fi
+if grep -q ndg_vbtd_bridge.so /proc/$V/maps 2>/dev/null; then echo "  bridge already in vbtd-51$([ -f /run/.ndg_fb/pre-bt ] && echo ' (fast boot: preloaded at program start, no inject)')" >>"$L"; else run 30 "$STG/ndg_inject" "$V" "$STG/ndg_vbtd_bridge.so"; sleep 1; fi
 grep -q ndg_vbtd_bridge.so /proc/$V/maps 2>/dev/null || { mark "STOP: vbtd inject failed (vbtd alive=$([ -d /proc/$V ] && echo yes || echo NO))"; teardown vbtd-inject; finish 9; }
-wait_log "$VLOG" "landmarks VALIDATED" 5 || { mark "STOP: vbtd bridge landmarks not validated (or no log: SMACK?)"; cat "$VLOG" >>"$L" 2>/dev/null; teardown vbtd-landmarks; finish 10; }
+wait_log "$VLOG" "landmarks VALIDATED" 20 || { mark "STOP: vbtd bridge landmarks not validated (or no log: SMACK?)"; cat "$VLOG" >>"$L" 2>/dev/null; teardown vbtd-landmarks; finish 10; }
 send "$VCMD" "arm ${PJ_PHONE:-}"; wait_log "$VLOG" "arm: (HOOKED|already|REFUSED)" 5
 grep -q "arm: HOOKED\|arm: already" "$VLOG" && mark "S7 vbtd bridge ARMED" || { mark "STOP: arm refused"; cat "$VLOG" >>"$L"; teardown arm; finish 11; }
 

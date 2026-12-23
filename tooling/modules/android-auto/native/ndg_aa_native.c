@@ -162,6 +162,17 @@ static int resolve(void) {
 /* original bytes of onStartAAPInterface prologue (push r13; push r12; push rbp; push rbx; mov rbx,rdi) */
 static const uint8_t ONSTART_ORIG[] = { 0x41, 0x55, 0x41, 0x54, 0x55, 0x53, 0x48, 0x89, 0xfb };
 
+
+/* fast boot loads us from the program's start (DT_NEEDED); ndg_inject loads us into an AppProjection that has run for a while */
+static int PRELOADED(void) {
+    static int v = -1; if (v >= 0) return v;
+    FILE *f = fopen("/proc/self/stat", "r"); unsigned long long st = 0; double upt = 0;
+    if (f) { char b[1024]; size_t n = fread(b, 1, sizeof b - 1, f); b[n] = 0; fclose(f);
+             char *p = strrchr(b, ')'); int fld = 2; if (p) for (p++; *p && fld < 22; p++) if (*p == ' ') { fld++; if (fld == 22) st = strtoull(p + 1, NULL, 10); } }
+    FILE *u = fopen("/proc/uptime", "r"); if (u) { if (fscanf(u, "%lf", &upt) != 1) upt = 0; fclose(u); }
+    long hz = sysconf(_SC_CLK_TCK); if (hz <= 0) hz = 100;
+    v = (st && upt - (double)st / hz < 3.0) ? 1 : 0; return v;
+}
 static void *find_caapctrl_u(int verbose);
 static void *find_caapctrl(int verbose) { pthread_mutex_lock(&MAPS_LK); void *r = find_caapctrl_u(verbose); pthread_mutex_unlock(&MAPS_LK); return r; }
 static void *find_caapctrl_u(int verbose) {
@@ -224,10 +235,20 @@ static void cmd_status(void) {
 }
 
 static void cmd_coldstart(void) {
-    void *c = find_caapctrl(1);
-    if (!c) { lg("coldstart: REFUSED - no unique validated CAAPCtrl"); return; }
-    void *iface = *(void **)((char *)c + 0x70);
-    if (iface) { lg("coldstart: not needed, CAndroidAutoInterface already %p", iface); dump_state("coldstart"); return; }
+    /* AppProjection creates its CAndroidAutoInterface ITSELF during its start-up. Queuing onStartAAPInterface before it
+     * has done so made a second start-up race the factory one (car, fast boot: AppProjection died / AA hung, wired too).
+     * So: first wait (up to COLD_WAIT_S, default 60 s) for the factory to do it; only cold-start if it never does. */
+    const char *e = getenv("AA_COLD_WAIT_S"); int wmax = e ? atoi(e) : 60; if (wmax < 0 || wmax > 300) wmax = 60;
+    void *c = NULL, *iface = NULL; int w = 0;
+    for (; w <= wmax * 2; w++) {
+        c = find_caapctrl(w == 0);
+        iface = c ? *(void **)((char *)c + 0x70) : NULL;
+        if (iface) break;
+        if (w == 0) lg("coldstart: %s - waiting up to %d s for AppProjection's own start-up", c ? "interface not created yet" : "CAAPCtrl not found yet", wmax);
+        usleep(500000);
+    }
+    if (iface) { lg("coldstart: not needed, CAndroidAutoInterface already %p%s", iface, w ? " (created by AppProjection itself while we waited)" : ""); dump_state("coldstart"); return; }
+    if (!c) { lg("coldstart: REFUSED - no unique validated CAAPCtrl after %d s", wmax); return; }
     QGArg z = { 0, 0 };
     int r = qInvoke(c, "onStartAAPInterface", 2 /* Qt::QueuedConnection */, z, z, z, z, z, z, z, z, z, z, z);
     lg("coldstart: QUEUED_NATIVE_COLD_START invokeMethod -> %d", r);
@@ -763,13 +784,17 @@ static void *worker(void *u) {
 }
 
 __attribute__((constructor)) static void ndg_init(void) {
-    mkdir(DIR_, 0700);
+    /* loaded either by ndg_inject into a running AppProjection, or (fast boot) from the start through a DT_NEEDED entry
+     * in a RAM copy of a library only AppProjection loads. Any other program: do nothing at all, not even a log. */
+    char exe[256] = ""; ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1); if (el > 0) exe[el] = 0;
+    if (!strstr(exe, "/AppProjection")) return;
+    mkdir(DIR_, 0777);
     LOG = fopen(DIR_ "/native.log", "a");
     dl_iterate_phdr(phdr_cb, NULL);
-    lg("=== ndg_aa_native loaded into pid %d (AppProjection base %#lx, liblinux-head-unit base %#lx)",
-       getpid(), (unsigned long)BASE_APP, (unsigned long)BASE_LHU);
-    char exe[256] = ""; ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1); if (el > 0) exe[el] = 0;
-    if (!BASE_APP || !BASE_LHU || !strstr(exe, "/AppProjection")) { lg("exe=%s is not AppProjection with liblinux-head-unit -> idle (nothing done)", exe); return; }
+    { FILE *u = fopen("/proc/uptime", "r"); double upt = 0; if (u) { if (fscanf(u, "%lf", &upt) != 1) upt = 0; fclose(u); }
+      lg("=== ndg_aa_native loaded into pid %d (AppProjection base %#lx, liblinux-head-unit base %#lx) uptime %.2f %s",
+         getpid(), (unsigned long)BASE_APP, (unsigned long)BASE_LHU, upt, PRELOADED() ? "PRELOADED at program start" : "injected"); }
+    if (!BASE_APP || !BASE_LHU) { lg("exe=%s is not AppProjection with liblinux-head-unit -> idle (nothing done)", exe); return; }
     uint8_t pb[sizeof ONSTART_ORIG];
     int pro = sread(BASE_APP + RVA_ONSTART, pb, sizeof pb) == 0 && memcmp(pb, ONSTART_ORIG, sizeof pb) == 0;
     OK_LANDMARKS = pro && resolve() == 0;

@@ -24,6 +24,10 @@ OUTD="$STK/ndg-logs/$TS"
 mkdir -p "$OUTD" 2>/dev/null || { st "error: cannot write to the stick ($STK)"; finish 4; }
 _n=$(ls -1 "$SRC" 2>/dev/null | wc -l | tr -d ' ')
 cp -a "$SRC"/. "$OUTD"/ 2>/dev/null
+# fast boot + AA helper evidence (not under logs/): early.log/heal.log, and the live helper logs of THIS boot
+[ -d "$DEST/.fastboot" ] && { mkdir -p "$OUTD/fastboot"; cp -a "$DEST/.fastboot"/. "$OUTD/fastboot"/ 2>/dev/null; cp /run/.ndg_fb/state "$OUTD/fastboot/state.now" 2>/dev/null; }
+[ -d /run/ndg_aa ] && { mkdir -p "$OUTD/aa-now"; cp /run/ndg_aa/*.log "$OUTD/aa-now"/ 2>/dev/null
+  for _p in AppProjection vbtd-51; do echo "$_p: pid=$(pidof $_p) $(for q in $(pidof $_p); do grep -o 'ndg_[a-z_]*\.so' /proc/$q/maps 2>/dev/null | sort -u | tr '\n' ' '; done)"; done > "$OUTD/aa-now/procs.txt" 2>/dev/null; }
 sync
 if [ -n "$(ls -A "$OUTD" 2>/dev/null)" ]; then
   st "copied $_n head-unit log session(s) to $(basename "$STK")/ndg-logs/$TS"

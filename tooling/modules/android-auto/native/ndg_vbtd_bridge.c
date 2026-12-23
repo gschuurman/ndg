@@ -240,6 +240,7 @@ static void *poll_thread(void *u) {
     return NULL;
 }
 
+static pthread_mutex_t VAL_LK = PTHREAD_MUTEX_INITIALIZER;
 static void *cmd_thread(void *u) {
     (void)u; char path[] = DIR_ "/vbtd_cmd"; mkfifo(path, 0600);
     int fd = open(path, O_RDWR); if (fd < 0) { lg("cmd: open %s failed", path); return NULL; }
@@ -257,15 +258,30 @@ static void *cmd_thread(void *u) {
     return NULL;
 }
 
+/* fast boot: loaded at vbtd's start (DT_NEEDED in a RAM copy of libjsoncpp) - the SPP event map is filled only once vbtd
+ * has set up its managers, so validation is retried here until it passes (log "landmarks VALIDATED"), up to 180 s. */
+static void *validate_thread(void *u) {
+    (void)u;
+    for (int i = 0; i < 360 && !VALID; i++) {
+        usleep(500000);
+        pthread_mutex_lock(&VAL_LK);
+        if (!VALID && resolve_and_find(0) == 0) { resolve_and_find(1); VALID = 1; lg("landmarks VALIDATED (not armed yet) after %.1f s", (i + 1) / 2.0); }
+        pthread_mutex_unlock(&VAL_LK);
+    }
+    if (!VALID) lg("landmarks still FAILED after 180 s -> only 'status'");
+    return NULL;
+}
 __attribute__((constructor)) static void init(void) {
-    mkdir(DIR_, 0700);
-    LOG = fopen(DIR_ "/vbtd.log", "a");
     char exe[256] = ""; ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1); if (el > 0) exe[el] = 0;
+    if (!strstr(exe, "/vbtd-51")) return;   /* any other program (vbtd-63 also loads libjsoncpp): nothing at all */
+    mkdir(DIR_, 0777);
+    LOG = fopen(DIR_ "/vbtd.log", "a");
     dl_iterate_phdr(phdr_cb, NULL);
     lg("=== ndg_vbtd_bridge loaded into pid %d exe=%s base=%#lx", getpid(), exe, (unsigned long)BASE);
-    if (!strstr(exe, "/vbtd-51")) { lg("not vbtd-51 -> idle"); return; }
     VALID = resolve_and_find(1) == 0;
-    lg("landmarks %s", VALID ? "VALIDATED (not armed yet)" : "FAILED -> only 'status'");
-    pthread_t t; pthread_create(&t, NULL, cmd_thread, NULL); pthread_detach(t);
+    pthread_t t;
+    if (VALID) lg("landmarks VALIDATED (not armed yet)");
+    else { lg("landmarks not ready yet (vbtd still starting?) - retrying every 0.5 s"); pthread_create(&t, NULL, validate_thread, NULL); pthread_detach(t); }
+    pthread_create(&t, NULL, cmd_thread, NULL); pthread_detach(t);
     pthread_create(&t, NULL, poll_thread, NULL); pthread_detach(t);
 }

@@ -21,6 +21,23 @@ sec "INSTALLER uninstall"
 
 [ "$(id -u)" = 0 ] || { st "error: must run as root"; finish 2; }
 
+# A hub tap runs this INSIDE ndg.service (the button runner is a child of payload.sh). Step 1 stops ndg.service, and
+# systemd stops a service by killing every process in it - this script included: on the car the tap then "did nothing"
+# (killed before the first change, no status). So first leave ndg.service: re-run as our own transient unit
+# (systemd-run, in the car's systemd 225); if that is not possible, move this process out of the service's cgroup.
+in_ndg_cg(){ grep -qE 'ndg(-early)?\.service' /proc/self/cgroup 2>/dev/null; }
+if [ "${1:-}" != --detached ] && in_ndg_cg; then
+  SELF=$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")
+  st "uninstall: starting (leaving the NDG boot service first)..."
+  if command -v systemd-run >/dev/null 2>&1 && systemd-run --unit="ndg-uninstall-$$" /bin/sh "$SELF" --detached >>"$L" 2>&1; then
+    echo "re-started as transient unit ndg-uninstall-$$ (log: /tmp/.ndg_uninstall-<pid>/log.txt)" >>"$L"; exit 0
+  fi
+  echo "systemd-run not possible - moving pid $$ out of ndg.service's cgroup instead" >>"$L"
+  for c in /sys/fs/cgroup/systemd/cgroup.procs /sys/fs/cgroup/cgroup.procs; do [ -w "$c" ] && echo $$ > "$c" 2>>"$L" && break; done
+  in_ndg_cg && { st "error: uninstall could not leave the NDG boot service (it would be stopped with it) - nothing was changed. Reboot and try again, or uninstall from the stick"; finish 3; }
+  exec >>"$L" 2>&1 </dev/null   # the runner (our parent) dies with ndg.service: never write to its pipe again
+fi
+
 EUNIT="$UNIT_DIR/ndg-early.service"; EWANTS="$UNIT_DIR/multi-user.target.wants/ndg-early.service"
 CFG=/rw_data/applaunch-config.json
 ndg_cfg(){ [ -f "$CFG" ] && [ "$(sha256sum "$CFG" 2>/dev/null | cut -c1-64)" = "$(cat "$CFG.ndg-owner" 2>/dev/null)" ]; }
@@ -37,12 +54,9 @@ leftovers(){ _lo=""
 if [ -z "$(leftovers)" ]; then st "nothing to uninstall - the head unit is already stock"; inst_status; finish 0; fi
 echo "found:$(leftovers)" >>"$L"
 
-# 1) stop the boot services
-if command -v systemctl >/dev/null 2>&1; then
-  systemctl stop ndg.service ndg-early.service >>"$L" 2>&1   # (no 'disable': / is read-only; the links are deleted below)
-fi
-
-# 2) stop wireless Android Auto now: its teardown takes the hotspot down and gives wlan0 back to connman
+# 1) stop wireless Android Auto FIRST, while its own script still runs: its teardown takes the hotspot down and gives
+#    wlan0 back to connman (stopping ndg.service first would kill that script and leave the car's Wi-Fi in hotspot mode)
+st "uninstall 1/5: stopping wireless Android Auto..."
 if [ -f /tmp/.ndg_ap_wpa.pid ]; then
   touch /tmp/.ndg_aa_stop; i=0; while [ $i -lt 20 ] && [ -f /tmp/.ndg_ap_wpa.pid ]; do sleep 1; i=$((i+1)); done
   if [ -f /tmp/.ndg_ap_wpa.pid ]; then   # its script is gone/stuck: the same restore, done here
@@ -65,12 +79,20 @@ if wifi_wrong; then
 fi
 rm -f "$STOCKWIFI"
 
+# 2) stop the boot services (we are not part of them any more, see the top)
+st "uninstall 2/5: stopping the NDG boot services..."
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl stop ndg.service ndg-early.service >>"$L" 2>&1   # (no 'disable': / is read-only; the links are deleted below)
+fi
+
 # 3) fast boot: RAM binds over car files (live; they would be gone at the next boot anyway), NDG's launch order
+st "uninstall 3/5: removing fast-boot changes..."
 for m in $(ndg_binds | sort -r); do umount "$m" 2>>"$L" || umount -l "$m" 2>>"$L"; echo "unbound $m" >>"$L"; done
 ndg_cfg && rm -f "$CFG" && echo "removed NDG's launch order $CFG" >>"$L"
 rm -f "$CFG.ndg-owner"; rm -rf /run/.ndg_fb
 
 # 4) the units (remount / rw only for this), then the installed tree
+st "uninstall 4/5: removing the boot services and /rw_data/ndg..."
 root_rw
 rm -f "$UNIT" "$WANTS" "$EUNIT" "$EWANTS"
 root_restore
@@ -79,12 +101,13 @@ rm -rf "$DEST" "$DEST.new" "$DEST.old"
 sync
 
 # 5) verify: report stock only when nothing NDG wrote is left
+st "uninstall 5/5: checking nothing is left..."
 [ -f "$CFG" ] && echo "note: $CFG is still there - it is not NDG's (no matching .ndg-owner), left alone" >>"$L"
 LO=$(leftovers)
 if [ -n "$LO" ]; then
   st "error: not fully stock - left:$LO (could / be remounted rw?) - run Uninstall again"
 else
-  st "uninstalled - the head unit is stock again (verified: no NDG units, files, launch order or binds; nothing on /app was changed). A reboot ends the running NDG session."
+  st "UNINSTALLED - the head unit is stock again (verified: no NDG units, files, launch order or binds; nothing on /app was changed). Reboot (pinhole) to finish: the NDG tile disappears then."
 fi
 inst_status
 finish 0
